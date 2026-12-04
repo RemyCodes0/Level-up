@@ -256,6 +256,20 @@ function checkInterpolateCalls(ast) {
           `${fnName}()'s inputRange and outputRange have different lengths (${inputRange.elements.length} vs ${outputRange.elements.length})${loc}`
         );
       }
+      // interpolateColors() with NUMBERS as its outputRange is a model slip for
+      // interpolate() — it throws "invalid color string 0 provided" at render
+      // time and kills the scene (seen 2026-11-24:
+      // interpolateColors(frame, [c.t0, c.t1], [0, 1], CLAMP)). A number is
+      // never a valid colour there, so this check cannot misfire.
+      if (fnName === "interpolateColors") {
+        const isNumber = (el) => el && (el.type === "NumericLiteral" ||
+          (el.type === "UnaryExpression" && el.operator === "-" && el.argument?.type === "NumericLiteral"));
+        if (outputRange.elements.some(isNumber)) {
+          errors.push(
+            `interpolateColors()'s outputRange must be colour strings, not numbers${loc} — use interpolate() for a numeric value; numbers throw "invalid color string" at runtime`
+          );
+        }
+      }
 
       // Remotion's OWN runtime requirement (unlike outputRange, which has no
       // such constraint — a fade-out [1, 0] is valid) is that inputRange is

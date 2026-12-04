@@ -257,7 +257,7 @@ const CODE_PROVIDERS = {
       // LESSON_CODE_REASONING=off turns thinking off entirely (genuine
       // {enabled:false}); default stays "minimal", which still thinks ~8-10k
       // tokens per scene on real prompts and is most of a lesson's cost.
-      reasoning: process.env.LESSON_CODE_REASONING === "off" ? { enabled: false } : { effort: "minimal" },
+      reasoning: process.env.LESSON_CODE_REASONING === "off" ? { enabled: false } : { effort: "medium" },
       // First route's host list. See the comment below for why these two tags,
       // and "Adaptive host routing" for how slow/failing hosts are skipped.
       provider: {
@@ -273,7 +273,7 @@ const CODE_PROVIDERS = {
     //    sized call. fp4 quantization is the one quality risk — see the A/B
     //    stills in the commit that introduced it.
     //  - pearl-research/fp8 $0.05/$0.30. 340-450 tok/s each, ~$0.0023 per call
-    //    — the fastest host, so it also takes headers first (priorityRoute).
+    //    — the fastest host; overflow and failures go here.
     //  - river              $0.12/$0.48 (was $0.0864/$0.3456 five days earlier).
     //  - last resort, never limited: streamlake/fp8, baidu/fp8, deepinfra/fp8.
     // Gone/unusable: ionstream/flex (no longer listed at all, which is what
@@ -283,11 +283,15 @@ const CODE_PROVIDERS = {
     // when a lesson's cost creeps up, re-run the probe against
     // https://openrouter.ai/api/v1/models/<slug>/endpoints before anything else.
     routeName: "sail-research/fp4",
-    minTokensPerSec: Number(process.env.LESSON_CODE_MIN_TPS) || 150,
-    startConcurrency: 8,
+    // Floor and concurrency are set for cost: at 150 tok/s and 8 calls, a busy
+    // afternoon on this host (streams at ~120-150) sent most calls to pearl at
+    // 3x the price — one lesson measured $0.042 on 2026-11-24 instead of ~$0.016.
+    // A lesson is ~13 calls (header, 2 design calls, 10 scenes), all fitting here.
+    // The header no longer jumps to pearl either: with the design pass the
+    // design calls, not the header, set when scenes can start.
+    minTokensPerSec: Number(process.env.LESSON_CODE_MIN_TPS) || 80,
+    startConcurrency: 24,
     maxConcurrency: 48,
-    // The header goes here first: every scene waits on it.
-    priorityRoute: "pearl-research/fp8",
     fallbackRoutes: [
       {
         name: "pearl-research/fp8",
@@ -1544,7 +1548,7 @@ ${rules}
       courseId,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       // generateJson already requests usage:{include:true} — usage.cost IS
       // the real OpenRouter-billed amount, just never read before this fix
       // (silently fell back to the static config/modelPricing.js estimate
@@ -1690,7 +1694,7 @@ Rules:
       courseId,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       costUsd: usage.cost ?? null,
     }),
   });
@@ -1748,7 +1752,7 @@ Rules:
       courseId,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       costUsd: usage.cost ?? null,
       costUsd: usage.cost ?? null,
     }),
@@ -1799,7 +1803,7 @@ Rules:
       courseId,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       costUsd: usage.cost ?? null,
       costUsd: usage.cost ?? null,
     }),
@@ -1960,6 +1964,11 @@ REUSABLE COMPONENT LIBRARY (grown from real lessons, not hand-written, human-rev
 
 // ORDER: imports → CLAMP/FRAME/SAFE/clampPos/ZONES (verbatim) → palette → helpers. Response = code only, starts with "import".
 // `;
+// Legibility and scale rules (LESSON_LEGIBILITY_RULES=off disables, for A/B runs).
+// Measured 2026-11-24 on every pipeline so far: median text 24-34px on the 1920px
+// canvas with 50-80% of it under 32px, and nothing in the prompts set a floor.
+// The player shows the canvas at roughly half size, so a 28px label reads as ~14px.
+const LEGIBILITY_RULES = process.env.LESSON_LEGIBILITY_RULES !== "off";
 const LESSON_HEADER_RULES = `
 OUTPUT: Raw code only. No prose, no markdown fences, no explanatory comments.
 First character must be "i" (import).
@@ -2037,10 +2046,18 @@ const ZONES = {
      - Continuously in motion; no frame is static.
      - Must look correct starting at frame 0 with no entrance animation. Use continuous
        functions like Math.sin(frame / k), never a one-shot interpolate ramping from 0.
-     - Opacity ceiling: under 0.25 alpha anywhere it overlaps ZONES.stage, under 0.40
+${LEGIBILITY_RULES ? `     - Opacity ceiling: under 0.12 alpha anywhere it overlaps ZONES.stage — the diagram must
+       always read cleanly on top of it, so behind the diagram the backdrop is only a faint
+       tint — and under 0.35 elsewhere. It is meant to be SEEN, so let its motif live at the
+       frame's edges and corners where it carries the lesson's visual identity, and never
+       render it so faint it disappears there.
+     - NEVER boxes, rectangles, rounded rectangles, panels or grids of them (they read as
+       empty UI cards sitting behind the diagram), and no outlines or strokes inside
+       ZONES.stage: use blurred radial glows, soft waves, curves or gradients.
+` : `     - Opacity ceiling: under 0.25 alpha anywhere it overlaps ZONES.stage, under 0.40
        elsewhere. The backdrop is meant to be SEEN — it carries the lesson's visual
        identity — so do not render it so faint it disappears.
-     - ALIVE, BUT CALM. The backdrop must be VISIBLY MOVING — a viewer who looks at it
+`}     - ALIVE, BUT CALM. The backdrop must be VISIBLY MOVING — a viewer who looks at it
        for two or three seconds should clearly see it flowing, breathing, drifting. A
        backdrop that looks like a still image is a failure, exactly as much as a
        distracting one is. What makes it unobtrusive is the CHARACTER of the motion
@@ -2069,7 +2086,7 @@ const ZONES = {
        and it appears to be a static picture, it is too weak — give it more travel.
 
 3. HELPERS — all three, always, fully implemented:
-     Label({ children, size })           — text in PALETTE.text with a textShadow for legibility
+     Label({ children, size })           — text in PALETTE.text with a textShadow for legibility${LEGIBILITY_RULES ? '. It MUST enforce a size floor: fontSize = Math.max(30, size || 38) — nothing in this lesson may ever render below 30px, because the video is watched in a small player where 28px text is unreadable' : ''}
      Panel({ children, width, height })  — soft container surface for grouping content
      Glow({ color, size })               — radial emphasis halo
    Destructure props directly. No type annotations — React types are not available.
@@ -2315,7 +2332,15 @@ each scene that needs it, or as an S{N}_-prefixed const if only your scenes use 
     and render the wrong colors.
 14. Reuse the header's palette, motif, helpers, and ZONES by name. Never invent a hex color.
     All text goes through the header's Label helper.
-
+${LEGIBILITY_RULES ? `14a. LEGIBILITY: the video is watched in a small player, so text that looks fine in code is
+    unreadable on screen. Sizes on the 1920x1080 canvas: the scene title 56-64, every label
+    34 or more, captions, annotations and axis ticks 30 or more. NO text under 30px anywhere.
+    Fewer, bigger labels beat many tiny ones; a label's width is about 0.55 x its fontSize x
+    its character count, so leave room for that.
+14b. SCALE: the main diagram fills at least 60% of ZONES.stage's width and most of its height
+    (at least 1000 x 460px). Never a small figure floating in empty space: draw shapes
+    generously and use the whole stage.
+` : ''}
 === CRASH-SAFETY ===
 15. interpolate() and interpolateColors() take 3 or 4 arguments. The 2nd and 3rd are INLINE
     array literals of number literals — never variables, never spread, same length, and
@@ -3270,7 +3295,10 @@ const STREAM_IDLE_TIMEOUT_MS = Number(process.env.CODEGEN_STREAM_IDLE_TIMEOUT_MS
 // (confirmed: OpenRouter reports the generation as cancelled=true, billed only
 // for tokens generated before the cut), so this is cheaper as well as faster.
 // 0 turns it off. History: 8000, then 12000 (2026-11-13, for better scenes:
-// natural thinking on minimal is a median ~13k tokens), now 5000 (2026-11-21).
+// natural thinking on minimal is a median ~13k tokens), 5000 (2026-11-21, for
+// speed), now 8000 (2026-11-24, a slight quality step back up). With the
+// design pass (LESSON_DESIGN_PASS) it caps the header and the design calls;
+// scenes coded from a design don't think at all.
 // Per-stream decode speed is ~200-300 tok/s on the cheap hosts, so a lesson's
 // length is its header (~25s) plus its slowest scene's thinking plus a ~10s
 // rewrite, and the cap is the only lever on the middle term. Measured on one
@@ -3284,7 +3312,82 @@ const STREAM_IDLE_TIMEOUT_MS = Number(process.env.CODEGEN_STREAM_IDLE_TIMEOUT_MS
 // header lands): ~50s, but the notes never plan for the header's shared
 // Label/Panel/Backdrop/geometry helpers, so scenes came out with missing
 // titles and unlabelled shapes, and one threw a NaN in interpolate.
-const REASONING_HANDOFF_TOKENS = Number(process.env.REASONING_HANDOFF_TOKENS ?? 5000);
+const REASONING_HANDOFF_TOKENS = Number(process.env.REASONING_HANDOFF_TOKENS ?? 8000);
+// Design pass (default; LESSON_DESIGN_PASS=off restores per-scene thinking):
+// instead of every scene thinking ~8k+ tokens on its own and then being re-sent
+// for a second call, design calls (LESSON_DESIGN_GROUP scenes each, thinking
+// on, capped by REASONING_HANDOFF_TOKENS) plan the scenes in parallel with the
+// header, and each scene is then coded in ONE call with thinking off, from its
+// design: every element's pixel box, label text, overlap check, frame timeline
+// and risky maths, decided before any code is written. Thinking is most of a
+// lesson's cost and a design call amortizes it over several scenes.
+// Measured 2026-11-24, same 10-scene lesson, cheap host only: per-scene
+// thinking $0.0153-0.0169 and 108-121s; design pass (5 per call, 8000 cap)
+// $0.0092 and 102s, with stills at least as clean (fewer label collisions,
+// one consistent layout across scenes). 4 per call with a 12000 cap was worse
+// ($0.0103, 125s): a design call thinks about as long whatever it covers.
+const LESSON_DESIGN_PASS = process.env.LESSON_DESIGN_PASS !== "off";
+const LESSON_DESIGN_GROUP = Number(process.env.LESSON_DESIGN_GROUP) || 5;
+// What the design calls may rely on without seeing the header: its fixed
+// consts are copied verbatim from LESSON_HEADER_RULES (so the two cannot drift
+// apart), plus the helpers every header must implement.
+const HEADER_CONTRACT_FOR_DESIGN = (() => {
+  const fixed = (LESSON_HEADER_RULES.match(/=== FIXED CONSTS[^\n]*\n([\s\S]*?)\n\n/) || [])[1] || "";
+  return `// NOT THE REAL HEADER: it is being written in parallel and you will not see its code.
+// It is guaranteed to declare exactly these names:
+${fixed}
+const PALETTE = { base, accent, support, text }; // colours chosen for this subject
+function Backdrop() {}                    // full-frame moving motif for this subject
+function Label({ children, size }) {}     // ALL text goes through Label (PALETTE.text, legible)
+function Panel({ children, width, height }) {} // soft container surface for grouping content
+function Glow({ color, size }) {}         // radial emphasis halo
+// Physics/geometry/vector/force lessons only: Arrow({ from, to, color, width }), AngleArc({ vertex, angle1, angle2, radius, color })
+// Possibly one shared data const for a worked example that runs through the whole lesson.`;
+})();
+const LESSON_DESIGN_RULES = `
+OUTPUT: A written design, in plain text. NO code at all: no JSX, no functions, no code fences.
+
+ROLE: You are the designer of a group of scenes for one animated lesson. A separate call will
+later write each scene's code from your design, with thinking off, so every decision has to be
+made here: what the picture is, where every element sits (real pixel coordinates), what every
+label says, and what happens at which frame. The rules below are the rules that code must obey;
+design so that obeying them is easy, and so the scene is rich, clear and fully labelled.
+` + LESSON_CHUNK_RULES
+  .replace(/^\s*OUTPUT:[^\n]*\n[^\n]*\n/, "")
+  .replace(/\nWrite only the scene functions you were given[\s\S]*$/, "\n");
+function designOutputSuffix(firstSceneNumber, count) {
+  const nums = Array.from({ length: count }, (_, i) => firstSceneNumber + i).join(", ");
+  return `
+
+=== YOU ARE DESIGNING, NOT CODING ===
+Write NO code. For each of scene(s) ${nums}, in order, output exactly this block (about 250-400 words each):
+=== SCENE <number> DESIGN ===
+PICTURE: the one image that makes this scene's mechanism obvious: the start state, the end state, and what visibly drives the change.
+ELEMENTS: one line per element: name | what it is | x, y, width, height in 1920x1080 pixels | exact label text and font size | PALETTE colour. Text that heads the scene goes in ZONES.title, the diagram in ZONES.stage, any caption in ZONES.caption. Every shape gets a label beside it.${LEGIBILITY_RULES ? '\nSIZES: the scene title 56-64, every label 34 or more, captions and annotations 30 or more, nothing under 30. The diagram must fill at least 60% of ZONES.stage width and most of its height (at least 1000 x 460px): design it big, not a small figure in empty space. A text label is about 0.55 x fontSize x characters wide and 1.3 x fontSize tall: use those numbers for its box.' : ''}
+CHECK: go pair by pair: no two element boxes overlap (labels keep at least 20px clear of shapes they do not name) and every box stays inside SAFE. Fix the numbers above until this is true, and say so.
+TIMELINE: frame ranges inside the scene's durationInFrames: what enters, moves, changes and exits (entrances in [0, 30], exits in the last 30 frames), the continuous sin/cos motion that runs throughout, where the spring() entrance and the Glow emphasis go.
+DATA: the exact numbers and text shown.
+RISKS: any maths that could produce NaN or a non-increasing interpolate range, and how the code must avoid it.`;
+}
+function designSuffix(design) {
+  return `
+
+YOUR DESIGN FOR THIS SCENE (you made it earlier with the whole lesson in view, before the header above existed). Every decision in it is final: implement ALL of it, every element, label, position and timeline step, using the header's real names shown above (Label for all text, Panel, Glow, PALETTE keys, ZONES). Where the design names something the header does not have, use the header's closest real equivalent, or build it nested inside the scene.
+<<<DESIGN
+${design}
+DESIGN>>>
+
+Now output ONLY the scene code, in exactly the format the rules above require.`;
+}
+function parseSceneDesigns(text) {
+  const designs = new Map();
+  const parts = String(text || "").split(/^\s*=+\s*SCENE\s+(\d+)\s+DESIGN\s*=+\s*$/im);
+  for (let i = 1; i + 1 < parts.length; i += 2) {
+    const body = parts[i + 1].trim();
+    if (body.length >= 200) designs.set(Number(parts[i]) - 1, body);
+  }
+  return designs;
+}
 // Reasoning text measured at ~3.2-3.9 chars/token on this model.
 const REASONING_CHARS_PER_TOKEN = 3.5;
 
@@ -3830,6 +3933,13 @@ function sceneComponentName(index) {
 // common with a sibling lesson's — grouping them under the same session_id
 // would just mean more traffic competing for the same cache slot with no
 // actual overlap to reuse.
+// DeepSeek's own API reports cache hits as prompt_cache_hit_tokens; OpenRouter
+// (every other route here) reports them as prompt_tokens_details.cached_tokens.
+// Reading only the first made every cached-token count in the ledger 0.
+function cachedTokensOf(u) {
+  return u?.prompt_cache_hit_tokens ?? u?.prompt_tokens_details?.cached_tokens ?? 0;
+}
+
 function buildLessonSessionId(courseId, lessonNumber) {
   if (!courseId || !lessonNumber) return null;
   return `lesson-${courseId}-${lessonNumber}`;
@@ -3960,7 +4070,7 @@ async function generateCourseComponents(topic, lessons, { userId = null, courseI
           // lesson (see generateCourseComponents's own comment).
           promptTokens: usage.prompt_tokens,
           completionTokens: usage.completion_tokens,
-          cachedTokens: usage.prompt_cache_hit_tokens || 0,
+          cachedTokens: cachedTokensOf(usage),
           costUsd: usage.cost ?? null,
         });
       }
@@ -4037,7 +4147,7 @@ async function generateLessonHeader(lesson, scenes, maxAttempts = HEADER_MAX_ATT
       lessonNumber: lesson.lessonNumber,
       promptTokens: u.prompt_tokens,
       completionTokens: u.completion_tokens,
-      cachedTokens: u.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(u),
       costUsd: u.cost ?? null,
     });
     const { text, stopReason, usage } = await streamCodeCompletion({
@@ -4303,7 +4413,7 @@ async function patchSceneInChunk(lesson, targetSceneName, targetScene, brokenChu
       lessonNumber: lesson.lessonNumber,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       costUsd: usage.cost ?? null,
     });
   }
@@ -4702,7 +4812,7 @@ async function patchSceneFromRuntimeError(lesson, componentName, fullCode, scene
           lessonNumber: lesson.lessonNumber,
           promptTokens: usage.prompt_tokens,
           completionTokens: usage.completion_tokens,
-          cachedTokens: usage.prompt_cache_hit_tokens || 0,
+          cachedTokens: cachedTokensOf(usage),
           costUsd: usage.cost ?? null,
         });
       }
@@ -4770,7 +4880,7 @@ async function patchHeaderDuringGeneration(lesson, brokenHeaderCode, errorMessag
       lessonNumber: lesson.lessonNumber,
       promptTokens: usage.prompt_tokens,
       completionTokens: usage.completion_tokens,
-      cachedTokens: usage.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(usage),
       costUsd: usage.cost ?? null,
     });
   }
@@ -4904,7 +5014,7 @@ async function patchHeaderFromRuntimeError(lesson, componentName, fullCode, erro
           lessonNumber: lesson.lessonNumber,
           promptTokens: usage.prompt_tokens,
           completionTokens: usage.completion_tokens,
-          cachedTokens: usage.prompt_cache_hit_tokens || 0,
+          cachedTokens: cachedTokensOf(usage),
           costUsd: usage.cost ?? null,
         });
       }
@@ -4938,7 +5048,7 @@ async function patchHeaderFromRuntimeError(lesson, componentName, fullCode, erro
 // chunk's actual generated code. Chunks now run in PARALLEL (see
 // generateLessonCode below), so no chunk can see any other chunk's output at
 // generation time.
-async function generateSceneChunk(lesson, chunkScenes, chunkStartIndex, totalScenes, headerCode, allScenes, availableNames, componentName, maxAttempts = CHUNK_MAX_ATTEMPTS, { userId = null, courseId = null } = {}) {
+async function generateSceneChunk(lesson, chunkScenes, chunkStartIndex, totalScenes, headerCode, allScenes, availableNames, componentName, maxAttempts = CHUNK_MAX_ATTEMPTS, { userId = null, courseId = null, design = null } = {}) {
   const chunkLabel = chunkScenes.length > 1
     ? `${chunkStartIndex + 1}-${chunkStartIndex + chunkScenes.length}`
     : `${chunkStartIndex + 1}`;
@@ -4963,7 +5073,7 @@ async function generateSceneChunk(lesson, chunkScenes, chunkStartIndex, totalSce
       lessonNumber: lesson.lessonNumber,
       promptTokens: u.prompt_tokens,
       completionTokens: u.completion_tokens,
-      cachedTokens: u.prompt_cache_hit_tokens || 0,
+      cachedTokens: cachedTokensOf(u),
       costUsd: u.cost ?? null,
     });
     const { text, stopReason, usage } = await streamCodeCompletion({
@@ -4975,12 +5085,15 @@ async function generateSceneChunk(lesson, chunkScenes, chunkStartIndex, totalSce
       // below (per explicit request) — that gets shown THIS call's own
       // already-correct code plus the exact error and only has to locate
       // and fix the broken scene, not write a chunk from scratch.
-      provider: LESSON_CODE_PROVIDER,
+      // With a design from the design pass, the decisions are already made:
+      // one call, thinking off. Without one, think as before.
+      provider: design ? withReasoningOff(LESSON_CODE_PROVIDER) : LESSON_CODE_PROVIDER,
       systemPrompt: LESSON_CHUNK_RULES,
-      userContent: buildChunkUserContent(lesson, componentName, chunkScenes, chunkStartIndex, totalScenes, compactHeader, allScenes) + feedbackSuffix(feedback),
+      userContent: buildChunkUserContent(lesson, componentName, chunkScenes, chunkStartIndex, totalScenes, compactHeader, allScenes)
+        + (design ? designSuffix(design) : "") + feedbackSuffix(feedback),
       maxOutputTokens: CHUNK_MAX_OUTPUT_TOKENS,
       sessionId,
-      reasoningHandoff: true,
+      reasoningHandoff: !design,
       onCancelledUsage: recordUsage,
     });
     logUsage(label, usage);
@@ -5228,8 +5341,64 @@ function stitchLessonCode({ header, chunkCodes, scenes, componentName }) {
 // whole lesson from scratch — measured to roughly double total code-gen
 // wall-clock time on a lesson where only one chunk out of four needed a
 // second try.)
+// The design pass (see LESSON_DESIGN_PASS): one thinking call per group of
+// LESSON_DESIGN_GROUP scenes, in parallel with each other and with the header.
+// Resolves to Map<sceneIndex, designText>. Never throws: a group that fails or
+// comes back unparseable just leaves its scenes without a design, and those
+// scenes are generated the normal way (thinking on).
+async function generateLessonDesigns(lesson, componentName, scenes, { userId = null, courseId = null } = {}) {
+  const sessionId = buildLessonSessionId(courseId, lesson.lessonNumber);
+  const groups = [];
+  for (let start = 0; start < scenes.length; start += LESSON_DESIGN_GROUP) {
+    groups.push({ start, groupScenes: scenes.slice(start, start + LESSON_DESIGN_GROUP) });
+  }
+  const designs = new Map();
+  await Promise.all(groups.map(async ({ start, groupScenes }) => {
+    const label = `design ${start + 1}-${start + groupScenes.length} L${lesson.lessonNumber}`;
+    const recordUsage = (u) => recordAiUsage({
+      kind: "lesson-code",
+      provider: LESSON_CODE_PROVIDER.providerName,
+      model: LESSON_CODE_PROVIDER.model,
+      userId,
+      courseId,
+      lessonNumber: lesson.lessonNumber,
+      promptTokens: u.prompt_tokens,
+      completionTokens: u.completion_tokens,
+      cachedTokens: cachedTokensOf(u),
+      costUsd: u.cost ?? null,
+    });
+    try {
+      const { text, usage } = await streamCodeCompletion({
+        limiter: limitLessonCodeCall,
+        provider: LESSON_CODE_PROVIDER,
+        systemPrompt: LESSON_DESIGN_RULES,
+        userContent: buildChunkUserContent(lesson, componentName, groupScenes, start, scenes.length, HEADER_CONTRACT_FOR_DESIGN, scenes)
+          + designOutputSuffix(start + 1, groupScenes.length),
+        maxOutputTokens: CHUNK_MAX_OUTPUT_TOKENS,
+        sessionId,
+        reasoningHandoff: true,
+        onCancelledUsage: recordUsage,
+      });
+      logUsage(label, usage);
+      if (usage) recordUsage(usage);
+      const parsed = parseSceneDesigns(text);
+      for (const [index, design] of parsed) {
+        if (index >= start && index < start + groupScenes.length) designs.set(index, design);
+      }
+      logVerbose(`  [${label}] designed ${parsed.size}/${groupScenes.length} scene(s)`);
+    } catch (err) {
+      console.warn(`  [${label}] design call failed (${describeError(err)}) — those scenes will think on their own.`);
+    }
+  }));
+  return designs;
+}
+
 async function generateLessonCode(lesson, componentName, scenes, totalFrames, maxAttempts = 3, { userId = null, courseId = null, headerPromise = null, onChunkReady = null } = {}) {
   const lessonStart = Date.now();
+  // Started before the header is awaited so the two run side by side.
+  const designsPromise = LESSON_DESIGN_PASS
+    ? generateLessonDesigns(lesson, componentName, scenes, { userId, courseId })
+    : Promise.resolve(new Map());
 
   const generatedHeader = headerPromise
     ? await headerPromise
@@ -5283,6 +5452,18 @@ async function generateLessonCode(lesson, componentName, scenes, totalFrames, ma
   const header = generatedHeader + "\n\n" + activeLibrarySource;
   const headerAvailableNames = new Set(getHeaderExposedNames(header));
 
+  const designs = await designsPromise;
+  // A chunk only gets a design if EVERY scene in it has one; otherwise it is
+  // generated the normal way, with thinking.
+  const designForChunk = (start, count) => {
+    const parts = [];
+    for (let i = start; i < start + count; i++) {
+      if (!designs.has(i)) return null;
+      parts.push(count > 1 ? `SCENE ${i + 1}:\n${designs.get(i)}` : designs.get(i));
+    }
+    return parts.join("\n\n");
+  };
+
   // Chunks run IN PARALLEL, not sequentially — the old design awaited
   // each chunk in turn so the NEXT one could see every prior chunk's
   // ACTUAL code (byte-for-byte shared data, accumulated availableNames).
@@ -5332,7 +5513,8 @@ async function generateLessonCode(lesson, componentName, scenes, totalFrames, ma
       pending.map(({ chunkScenes, start }) =>
         generateSceneChunk(
           lesson, chunkScenes, start, scenes.length, header, scenes,
-          new Set(headerAvailableNames), componentName, undefined, { userId, courseId }
+          new Set(headerAvailableNames), componentName, undefined,
+          { userId, courseId, design: designForChunk(start, chunkScenes.length) }
         ).then((value) => {
           // Fire-and-forget, attached to THIS chunk's own promise — not
           // after the surrounding Promise.allSettled resolves. allSettled
@@ -5433,7 +5615,8 @@ async function generateLessonCode(lesson, componentName, scenes, totalFrames, ma
       chunkGroups.map(({ chunkScenes, start }) =>
         generateSceneChunk(
           lesson, chunkScenes, start, scenes.length, header, scenes,
-          new Set(headerAvailableNames), componentName, undefined, { userId, courseId }
+          new Set(headerAvailableNames), componentName, undefined,
+          { userId, courseId, design: designForChunk(start, chunkScenes.length) }
         ).then((value) => {
           // Same fix as the pending-chunks loop above — attached to THIS
           // chunk's own promise so it fires the instant IT validates, not
