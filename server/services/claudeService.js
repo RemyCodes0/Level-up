@@ -241,7 +241,7 @@ const CODE_PROVIDERS = {
     // ionstream/flex held ~250 tok/s at $0.234/M out (Particle: $0.25/M),
     // deepinfra/fp8/flex ~135 tok/s at $0.237/M. Flex is the first choice, not
     // the only one any more — see routeName/fallbackRoutes below.
-    model: "deepseek/deepseek-v4.1-flash-1017",
+    model: "deepseek/deepseek-v4.1-flash-1214",
     providerName: "deepseek41",
     // Was {effort: "minimal"} — drifted out of sync with this entry's OWN
     // comment above, which documents the decision as genuine {enabled:
